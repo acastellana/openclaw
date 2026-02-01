@@ -242,7 +242,14 @@ async function extractFileBlocks(params: {
     const forcedTextMimeResolved = forcedTextMime ?? resolveTextMimeFromName(nameHint ?? "");
     const utf16Charset = resolveUtf16Charset(bufferResult?.buffer);
     const textSample = decodeTextSample(bufferResult?.buffer);
-    const textLike = Boolean(utf16Charset) || looksLikeUtf8Text(bufferResult?.buffer);
+    const looksUtf8 = looksLikeUtf8Text(bufferResult?.buffer);
+
+    // NOTE: The UTF-16 heuristic ("lots of zero bytes") is intentionally ignored for known
+    // binary media kinds. Some binary formats (notably Ogg/Opus voice notes) can contain many
+    // 0x00 bytes and would otherwise get misclassified as UTF-16 text, causing huge garbage
+    // <file mime="text/*"> blocks to be appended.
+    const textLike =
+      looksUtf8 || (Boolean(utf16Charset) && !["audio", "video", "image"].includes(kind));
     if (!forcedTextMimeResolved && kind === "audio" && !textLike) {
       continue;
     }
