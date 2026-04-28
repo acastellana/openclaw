@@ -547,6 +547,8 @@ export async function runEmbeddedAttempt(
 
       let aborted = Boolean(params.abortSignal?.aborted);
       let timedOut = false;
+      let phase: "init" | "prompt" | "compaction" | "done" = "init";
+      let promptStartedAt: number | null = null;
       const getAbortReason = (signal: AbortSignal): unknown =>
         "reason" in signal ? (signal as { reason?: unknown }).reason : undefined;
       const makeTimeoutAbortReason = (): Error => {
@@ -640,8 +642,11 @@ export async function runEmbeddedAttempt(
       const abortTimer = setTimeout(
         () => {
           if (!isProbeSession) {
+            const promptElapsedMs = promptStartedAt ? Date.now() - promptStartedAt : undefined;
             log.warn(
-              `embedded run timeout: runId=${params.runId} sessionId=${params.sessionId} timeoutMs=${params.timeoutMs}`,
+              `embedded run timeout: runId=${params.runId} sessionId=${params.sessionId} timeoutMs=${params.timeoutMs} ` +
+                `phase=${phase} streaming=${activeSession.isStreaming} compacting=${subscription.isCompacting()} ` +
+                `promptElapsedMs=${promptElapsedMs ?? "n/a"}`,
             );
           }
           abortRun(true);
@@ -681,7 +686,8 @@ export async function runEmbeddedAttempt(
 
       let promptError: unknown = null;
       try {
-        const promptStartedAt = Date.now();
+        promptStartedAt = Date.now();
+        phase = "prompt";
 
         // Run before_agent_start hooks to allow plugins to inject context
         let effectivePrompt = params.prompt;
@@ -786,12 +792,19 @@ export async function runEmbeddedAttempt(
         } catch (err) {
           promptError = err;
         } finally {
+          const promptDurationMs = Date.now() - promptStartedAt;
           log.debug(
-            `embedded run prompt end: runId=${params.runId} sessionId=${params.sessionId} durationMs=${Date.now() - promptStartedAt}`,
+            `embedded run prompt end: runId=${params.runId} sessionId=${params.sessionId} durationMs=${promptDurationMs}`,
           );
+          if (promptDurationMs > 30_000 && !isProbeSession) {
+            log.warn(
+              `embedded run prompt slow: runId=${params.runId} sessionId=${params.sessionId} durationMs=${promptDurationMs}`,
+            );
+          }
         }
 
         try {
+          phase = "compaction";
           await waitForCompactionRetry();
         } catch (err) {
           if (isAbortError(err)) {
@@ -802,6 +815,7 @@ export async function runEmbeddedAttempt(
         }
 
         messagesSnapshot = activeSession.messages.slice();
+        phase = "done";
         sessionIdUsed = activeSession.sessionId;
         cacheTrace?.recordStage("session:after", {
           messages: messagesSnapshot,

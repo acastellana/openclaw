@@ -4,6 +4,7 @@ import path from "node:path";
 
 import JSON5 from "json5";
 import { getFileMtimeMs, isCacheEnabled, resolveCacheTtlMs } from "../cache-utils.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   deliveryContextFromSession,
   mergeDeliveryContext,
@@ -28,6 +29,7 @@ type SessionStoreCacheEntry = {
 
 const SESSION_STORE_CACHE = new Map<string, SessionStoreCacheEntry>();
 const DEFAULT_SESSION_STORE_TTL_MS = 45_000; // 45 seconds (between 30-60s)
+const log = createSubsystemLogger("sessions/store");
 
 function isSessionStoreRecord(value: unknown): value is Record<string, SessionEntry> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -276,6 +278,7 @@ async function withSessionStoreLock<T>(
   const staleMs = opts.staleMs ?? 30_000;
   const lockPath = `${storePath}.lock`;
   const startedAt = Date.now();
+  let acquiredAt: number | null = null;
 
   await fs.promises.mkdir(path.dirname(storePath), { recursive: true });
 
@@ -291,6 +294,13 @@ async function withSessionStoreLock<T>(
         // best-effort
       }
       await handle.close();
+      acquiredAt = Date.now();
+      const waitMs = acquiredAt - startedAt;
+      if (waitMs > 2000) {
+        log.warn(`session store lock wait slow: waitMs=${waitMs} path=${lockPath}`);
+      } else if (waitMs > 500) {
+        log.debug(`session store lock wait: waitMs=${waitMs} path=${lockPath}`);
+      }
       break;
     } catch (err) {
       const code =
@@ -333,6 +343,14 @@ async function withSessionStoreLock<T>(
     return await fn();
   } finally {
     await fs.promises.unlink(lockPath).catch(() => undefined);
+    if (acquiredAt) {
+      const heldMs = Date.now() - acquiredAt;
+      if (heldMs > 2000) {
+        log.warn(`session store lock held slow: heldMs=${heldMs} path=${lockPath}`);
+      } else if (heldMs > 500) {
+        log.debug(`session store lock held: heldMs=${heldMs} path=${lockPath}`);
+      }
+    }
   }
 }
 
